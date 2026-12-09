@@ -208,15 +208,25 @@ impl Storage {
     }
 
     pub async fn delete(&self, http: &reqwest::Client, key: &str) {
+        let _ = self.delete_checked(http, key).await;
+    }
+
+    pub async fn delete_checked(&self, http: &reqwest::Client, key: &str) -> ApiResult<()> {
+        Self::validate_key(key)?;
         match self {
-            Self::Local { .. } => {
-                if let Ok(p) = self.local_path(key) {
-                    let _ = tokio::fs::remove_file(p).await;
-                }
-            }
+            Self::Local { .. } => match tokio::fs::remove_file(self.local_path(key)?).await {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.into()),
+            },
             Self::S3(c) => {
                 let url = presign(c, "DELETE", key, 300, Utc::now());
-                let _ = http.delete(url).send().await;
+                let status = http.delete(url).send().await.map_err(|_| ApiError::unavailable("storage_unavailable", "Storage is unavailable"))?.status();
+                if status.is_success() || status == StatusCode::NOT_FOUND {
+                    Ok(())
+                } else {
+                    Err(ApiError::unavailable("storage_unavailable", "Storage could not remove the file"))
+                }
             }
         }
     }

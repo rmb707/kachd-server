@@ -7,6 +7,7 @@ use axum::Router;
 use crate::state::AppState;
 
 pub mod account;
+mod account_deletion;
 pub mod attachments;
 pub mod auth;
 pub mod calls;
@@ -70,6 +71,7 @@ pub fn spawn_maintenance(state: AppState) {
 
 pub async fn run_maintenance(state: &AppState) -> anyhow::Result<()> {
     let db = &state.db;
+    account_deletion::purge_objects(state).await?;
     sqlx::query("DELETE FROM oidc_states WHERE expires_at < now()").execute(db).await?;
     sqlx::query("DELETE FROM native_auth_attempts WHERE expires_at < now() - interval '1 day'").execute(db).await?;
     sqlx::query("DELETE FROM user_sessions WHERE expires_at < now() - interval '7 days' OR revoked_at < now() - interval '7 days'")

@@ -77,7 +77,10 @@ pub struct GroupState {
     pub updated_at: DateTime<Utc>,
 }
 
-const GROUP_COLS: &str = "conversation_id, mls_group_id, creator_user_id, creator_device_id, epoch, last_seq, created_at, updated_at";
+// The wire format requires a UUID. The nil UUID identifies a deleted creator.
+const GROUP_COLS: &str = "conversation_id, mls_group_id,
+    COALESCE(creator_user_id, '00000000-0000-0000-0000-000000000000'::uuid) AS creator_user_id,
+    creator_device_id, epoch, last_seq, created_at, updated_at";
 
 async fn load_group(db: &PgPool, conversation_id: Uuid) -> ApiResult<Option<GroupState>> {
     Ok(sqlx::query_as::<_, GroupState>(&format!("SELECT {GROUP_COLS} FROM secure_dm_groups WHERE conversation_id = $1"))
