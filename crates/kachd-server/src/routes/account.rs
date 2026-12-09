@@ -22,6 +22,7 @@ use crate::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/account", delete(super::account_deletion::delete_account))
         .route("/api/v1/account/profile", get(get_profile).patch(update_profile))
         .route("/api/v1/account/settings", get(get_settings).patch(update_settings))
         .route("/api/v1/account/password", post(change_password))

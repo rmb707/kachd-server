@@ -30,7 +30,7 @@ struct ThreadRow {
     channel_id: Uuid,
     root_message_id: Option<Uuid>,
     title: String,
-    created_by: Uuid,
+    created_by: Option<Uuid>,
     archived: bool,
     last_message_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
@@ -48,7 +48,8 @@ impl From<ThreadRow> for ThreadSummary {
             channel_id: r.channel_id,
             root_message_id: r.root_message_id,
             title: r.title,
-            created_by: r.created_by,
+            // Older clients require a UUID for this historical attribution.
+            created_by: r.created_by.unwrap_or_default(),
             message_count: r.message_count,
             archived: r.archived,
             last_message_at: r.last_message_at,

@@ -16,6 +16,12 @@ Self-hostable Rust backend for Kachd communities, real-time messaging, private O
   - `kachd-server create-admin` — bootstrap an instance administrator account.
   - `kachd-server backup-meta` — inspect schema migration version and backup readiness.
 
+## Account deletion
+
+A signed-in user can permanently delete their account on this instance with `DELETE /api/v1/account` and a JSON body containing `confirmUsername`. The server requires an exact username and a session created within the past 15 minutes. A successful deletion returns HTTP 204, revokes every device session, and queues the account’s stored files for removal.
+
+A sole-member community is deleted with its owner. A shared community passes to its longest-serving active administrator. If it has no eligible administrator, the owner must first promote one. The last active instance owner must arrange a successor. Operators must also move `KACHD_OWNER_EMAIL` away from a departing account before deleting it.
+
 ## Quick start
 
 For turnkey Docker Compose, Caddy TLS, SeaweedFS S3, LiveKit, and systemd deployment, see [`self-host/SELF-HOST-GUIDE.md`](../../self-host/SELF-HOST-GUIDE.md) and [`self-host/.env.example`](../../self-host/.env.example).

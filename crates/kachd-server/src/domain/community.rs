@@ -134,18 +134,21 @@ pub async fn add_member(db: &PgPool, community_id: Uuid, user_id: Uuid, role: &s
 
 /// Removes a member and drops their realtime subscriptions to the community.
 pub async fn remove_member(state: &AppState, community_id: Uuid, user_id: Uuid) -> ApiResult<bool> {
-    let res = sqlx::query("DELETE FROM community_members WHERE community_id = $1 AND user_id = $2")
+    let res = sqlx::query("DELETE FROM community_members WHERE community_id = $1 AND user_id = $2 AND role <> 'owner'")
         .bind(community_id)
         .bind(user_id)
         .execute(&state.db)
         .await?;
+    if res.rows_affected() == 0 {
+        return Ok(false);
+    }
     sqlx::query("DELETE FROM voice_participants WHERE user_id = $1 AND channel_id IN (SELECT id FROM channels WHERE community_id = $2)")
         .bind(user_id)
         .bind(community_id)
         .execute(&state.db)
         .await?;
     revoke_community_topics(state, community_id, user_id).await?;
-    Ok(res.rows_affected() == 1)
+    Ok(true)
 }
 
 pub async fn revoke_community_topics(state: &AppState, community_id: Uuid, user_id: Uuid) -> ApiResult<()> {

@@ -212,11 +212,14 @@ async fn update_member_role(
         if RolePermissions::legacy_position(&actor.role) <= RolePermissions::legacy_position(role) {
             return Err(ApiError::forbidden_code("hierarchy", "You cannot assign a role equal to or above your own"));
         }
-        sqlx::query("UPDATE community_members SET role = $2 WHERE id = $1")
+        let changed = sqlx::query("UPDATE community_members SET role = $2 WHERE id = $1 AND role <> 'owner'")
             .bind(target.member_id)
             .bind(role)
             .execute(&mut *tx)
             .await?;
+        if changed.rows_affected() == 0 {
+            return Err(ApiError::conflict("member_changed", "Community membership changed. Refresh and try again."));
+        }
     }
     if let Some(ids) = &req.role_ids {
         let mut ids = ids.clone();

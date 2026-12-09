@@ -1,0 +1,54 @@
+name: Build and smoke-test ARM64 server image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build the production Dockerfile at this revision
+        run: |
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            -f self-host/Dockerfile -t "kachd-server:$GITHUB_SHA" .
+      - name: Start a fresh instance and run the documented smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker network create kachd-test
+          export POSTGRES_PASSWORD="$(openssl rand -hex 18)"
+          docker run -d --name db --network kachd-test -e POSTGRES_PASSWORD -e POSTGRES_DB=kachd postgres:16-alpine
+          for _ in {1..45}; do
+            if docker exec db pg_isready -U postgres -d kachd >/dev/null; then break; fi
+            sleep 1
+          done
+          export DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@db:5432/kachd"
+          docker run -d --name api --network kachd-test -p 127.0.0.1:18080:8080 \
+            -e DATABASE_URL -e KACHD_PUBLIC_URL=http://127.0.0.1:18080 "kachd-server:$GITHUB_SHA"
+          for _ in {1..45}; do
+            if curl -fsS http://127.0.0.1:18080/api/health/db >/dev/null; then break; fi
+            sleep 1
+          done
+          bash self-host/smoke-test.sh http://127.0.0.1:18080
+      - name: Export the tested image and its SHA-256
+        run: |
+          set -euo pipefail
+          docker save "kachd-server:$GITHUB_SHA" | gzip -1 > kachd-server-linux-arm64.tar.gz
+          sha256sum kachd-server-linux-arm64.tar.gz > SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kachd-server-linux-arm64
+          path: |
+            kachd-server-linux-arm64.tar.gz
+            SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1

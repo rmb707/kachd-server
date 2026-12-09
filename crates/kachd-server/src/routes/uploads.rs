@@ -203,6 +203,10 @@ async fn upload(
         Target::Attachment => "UPDATE attachments SET status = 'uploaded', sha256_hex = $2, uploaded_at = now() WHERE id = $1",
         Target::Blob => "UPDATE secure_mls_blobs SET status = 'uploaded', sha256_hex = $2, uploaded_at = now() WHERE id = $1",
     };
-    sqlx::query(sql).bind(id).bind(&stored.sha256_hex).execute(&state.db).await?;
+    let updated = sqlx::query(sql).bind(id).bind(&stored.sha256_hex).execute(&state.db).await?;
+    if updated.rows_affected() == 0 {
+        state.storage.delete(&state.http, &key).await;
+        return Err(ApiError::gone("upload_removed", "The upload was removed."));
+    }
     ok(UploadResult { id, kind: target.kind(), size_bytes: stored.size_bytes, sha256_hex: stored.sha256_hex })
 }

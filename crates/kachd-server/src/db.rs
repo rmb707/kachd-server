@@ -69,6 +69,7 @@ pub const TABLES: &[&str] = &[
     "dm_calls",
     "notifications",
     "push_devices",
+    "pending_object_deletions",
 ];
 
 /// Connects a pool. `search_path` pins every connection to one schema (tests).

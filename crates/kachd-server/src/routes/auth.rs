@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// Arbitrary constant for the "first user becomes owner" advisory lock.
-const REGISTRATION_LOCK: i64 = 0x6b61_6368_6400;
+pub(super) const REGISTRATION_LOCK: i64 = 0x6b61_6368_6400;
 
 pub fn router() -> Router<AppState> {
     Router::new()
