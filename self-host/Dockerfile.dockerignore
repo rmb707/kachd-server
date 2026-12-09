@@ -1,13 +1,9 @@
 # BuildKit reads this file for builds using self-host/Dockerfile (context = repo root).
 # Deny everything, then allow only what the Rust workspace needs.
 *
-!rust/Cargo.toml
-!rust/Cargo.lock
-!rust/crates/**
-!packages/secure-core/native/**
-!packages/secure-core/spike/**
-!packages/kachd_native/native/**
-rust/target
+!Cargo.toml
+!Cargo.lock
+!crates/**
 **/target
 **/node_modules
 **/.env
