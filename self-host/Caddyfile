@@ -1,0 +1,41 @@
+# Caddy reverse proxy with automatic HTTPS for Kachd.
+#
+# Docker Compose (profile "tls"): KACHD_DOMAIN / ACME_EMAIL come from .env and the
+# upstream is the kachd-server container. Bare metal: replace the upstream with
+# 127.0.0.1:8080 and the placeholders with your values.
+#
+# Remember to set KACHD_PUBLIC_URL=https://<your domain> for kachd-server.
+
+{
+	email {$ACME_EMAIL}
+}
+
+{$KACHD_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Uploads stream straight through (attachments, vault files, MLS blobs).
+	request_body {
+		max_size 200MB
+	}
+
+	# REST + WebSocket (/api/v1/ws upgrades are proxied transparently).
+	reverse_proxy kachd-server:8080 {
+		header_up X-Forwarded-Proto {scheme}
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

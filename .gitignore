@@ -1,0 +1,8 @@
+.DS_Store
+/target/
+.env
+.env.*
+!.env.example
+self-host/.env
+*.pem
+*.key

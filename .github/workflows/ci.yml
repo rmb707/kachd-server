@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: kachd
+          POSTGRES_PASSWORD: kachd_ci_password
+          POSTGRES_DB: kachd_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run server & protocol tests against PostgreSQL 16
+        env:
+          DATABASE_URL: postgres://kachd:kachd_ci_password@127.0.0.1:5432/kachd_test
+        run: cargo test --workspace

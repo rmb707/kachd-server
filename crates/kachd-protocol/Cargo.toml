@@ -1,0 +1,15 @@
+[package]
+name = "kachd-protocol"
+description = "Shared wire types, permissions, API DTOs, WebSocket frames and FFI contracts for Kachd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+license = "Apache-2.0"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true

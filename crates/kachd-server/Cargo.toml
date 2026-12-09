@@ -1,0 +1,51 @@
+[package]
+name = "kachd-server"
+description = "Open-source self-hostable Kachd server (Axum + PostgreSQL + WebSocket realtime + OpenMLS DS)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+license = "AGPL-3.0-only"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "kachd-server"
+path = "src/main.rs"
+
+[dependencies]
+kachd-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tokio.workspace = true
+base64.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+hex.workspace = true
+rand.workspace = true
+url.workspace = true
+
+axum = { version = "0.8", features = ["ws", "macros"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "limit", "set-header"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
+argon2 = { version = "0.5", features = ["std"] }
+ed25519-dalek = "2"
+futures-util = { version = "0.3", features = ["sink"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+clap = { version = "4", features = ["derive", "env"] }
+bytes = "1"
+tokio-util = { version = "0.7", features = ["io"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tokio-tungstenite = "0.26"
+ed25519-dalek = { version = "2", features = ["rand_core"] }

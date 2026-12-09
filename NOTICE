@@ -1,0 +1,8 @@
+Kachd Server
+Copyright (c) 2026 NorfBay LLC
+
+- crates/kachd-server/ and self-host/ are licensed under the GNU Affero General Public License, Version 3.0 only (AGPL-3.0-only; see LICENSE).
+- crates/kachd-protocol/ is licensed under the Apache License, Version 2.0 (Apache-2.0; see LICENSE-APACHE-2.0).
+
+Commercial licenses without AGPL-3.0 network copyleft obligations are available from NorfBay LLC (sales@norfbay.com).
+"Kachd", "NorfBay", and associated logos and brand marks are trademarks of NorfBay LLC.

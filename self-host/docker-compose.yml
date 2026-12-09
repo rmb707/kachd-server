@@ -1,0 +1,147 @@
+# Kachd one-command self-host stack.
+#
+#   cp .env.example .env    # then edit secrets
+#   docker compose up -d                        # kachd-server + PostgreSQL 16
+#   docker compose --profile tls up -d          # + Caddy automatic HTTPS
+#   docker compose --profile s3 up -d           # + SeaweedFS S3 object storage
+#   docker compose --profile voice up -d        # + LiveKit voice/video
+#
+# Profiles combine: `docker compose --profile tls --profile voice up -d`.
+
+name: kachd
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  postgres:
+    <<: *hardening
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-kachd}
+      POSTGRES_USER: ${POSTGRES_USER:-kachd}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [backend]
+
+  kachd-server:
+    <<: *hardening
+    image: ${KACHD_IMAGE:-kachd-server:latest}
+    build:
+      context: ..
+      dockerfile: self-host/Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-kachd}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kachd}
+      KACHD_BIND: 0.0.0.0:8080
+      KACHD_STORAGE_DIR: /data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      # Bound to loopback by default; Caddy (profile tls) or your own proxy fronts it.
+      - "${KACHD_HTTP_BIND:-127.0.0.1:8080}:8080"
+    volumes:
+      - kachd-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    networks: [backend, frontend]
+
+  # ── Optional: automatic HTTPS (profile "tls") ──────────────────────────────
+  caddy:
+    <<: *hardening
+    image: caddy:2-alpine
+    profiles: [tls]
+    environment:
+      KACHD_DOMAIN: ${KACHD_DOMAIN:?set KACHD_DOMAIN in .env for the tls profile}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [kachd-server]
+    networks: [frontend]
+
+  # ── Optional: S3-compatible storage (profile "s3", SeaweedFS) ────────────
+  seaweedfs:
+    <<: *hardening
+    image: chrislusf/seaweedfs:latest
+    profiles: [s3]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        umask 077
+        cat > /tmp/s3.json <<EOF
+        {"identities":[{"name":"kachd","credentials":[{"accessKey":"$${S3_ACCESS_KEY}","secretKey":"$${S3_SECRET_KEY}"}],"actions":["Admin","Read","Write","List","Tagging"]}]}
+        EOF
+        exec weed server -ip.bind=0.0.0.0 -dir=/data -s3 -s3.port=8333 -s3.config=/tmp/s3.json
+    environment:
+      # The same credentials kachd-server uses (KACHD_S3_ACCESS_KEY_ID / _SECRET_ACCESS_KEY).
+      S3_ACCESS_KEY: ${KACHD_S3_ACCESS_KEY_ID:-kachd}
+      S3_SECRET_KEY: ${KACHD_S3_SECRET_ACCESS_KEY:-change-me-s3-secret}
+    ports:
+      # Clients PUT/GET presigned URLs directly; expose (or proxy) this port.
+      - "${S3_BIND:-127.0.0.1:8333}:8333"
+    volumes:
+      - s3-data:/data
+    networks: [backend, frontend]
+
+  s3-init:
+    image: chrislusf/seaweedfs:latest
+    profiles: [s3]
+    depends_on: [seaweedfs]
+    restart: on-failure
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        sleep 5
+        echo "s3.bucket.create -name $${BUCKET}" | weed shell -master=seaweedfs:9333
+    environment:
+      BUCKET: ${KACHD_S3_BUCKET:-kachd}
+    networks: [backend]
+
+  # ── Optional: LiveKit voice/video SFU (profile "voice") ────────────────────
+  livekit:
+    <<: *hardening
+    image: livekit/livekit-server:latest
+    profiles: [voice]
+    command: ["--config", "/etc/livekit.yaml"]
+    environment:
+      # "<api key>: <api secret>" — must match LIVEKIT_API_KEY / LIVEKIT_API_SECRET.
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-kachd}: ${LIVEKIT_API_SECRET:-change-me-livekit-secret-at-least-32-chars}"
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "50000-50100:50000-50100/udp"
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    networks: [frontend]
+
+networks:
+  # PostgreSQL is only on "backend" and never publishes a port.
+  backend: {}
+  frontend: {}
+
+volumes:
+  postgres-data:
+  kachd-data:
+  caddy-data:
+  caddy-config:
+  s3-data:

@@ -1,0 +1,69 @@
+# Kachd server — hardened systemd unit for bare-metal Linux installs.
+#
+#   sudo install -Dm0755 kachd-server /usr/local/bin/kachd-server
+#   sudo useradd --system --home-dir /var/lib/kachd --shell /usr/sbin/nologin kachd
+#   sudo install -d -o kachd -g kachd -m 0750 /var/lib/kachd /var/lib/kachd/uploads
+#   sudo install -Dm0640 -o root -g kachd kachd.env /etc/kachd/kachd.env
+#   sudo install -Dm0644 kachd.service /etc/systemd/system/kachd.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now kachd
+#
+# /etc/kachd/kachd.env holds DATABASE_URL, KACHD_PUBLIC_URL, KACHD_STORAGE_DIR=/var/lib/kachd/uploads, …
+
+[Unit]
+Description=Kachd server (self-hosted chat, voice and encrypted DMs)
+Documentation=https://github.com/rmb707/kachd-server/blob/main/self-host/SELF-HOST-GUIDE.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kachd
+Group=kachd
+EnvironmentFile=/etc/kachd/kachd.env
+Environment=KACHD_BIND=127.0.0.1:8080
+Environment=KACHD_STORAGE_DIR=/var/lib/kachd/uploads
+WorkingDirectory=/var/lib/kachd
+ExecStartPre=/usr/local/bin/kachd-server migrate
+ExecStart=/usr/local/bin/kachd-server serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+LimitNOFILE=65536
+
+# Filesystem
+StateDirectory=kachd
+StateDirectoryMode=0750
+ProtectSystem=strict
+ReadWritePaths=/var/lib/kachd
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+UMask=0027
+
+# Privileges
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RemoveIPC=true
+
+# Kernel / namespaces
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+
+[Install]
+WantedBy=multi-user.target
