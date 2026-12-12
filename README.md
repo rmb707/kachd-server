@@ -41,6 +41,8 @@ cargo build --release -p kachd-server
 ./target/release/kachd-server serve
 ```
 
+For a fresh database, a restart check and optional real-client integration tests, see [Disposable end-to-end checks](scripts/qa/README.md). No production credentials are required.
+
 ## Licensing & Commercial Model
 
 - **Server & self-host kit (`crates/kachd-server`, `self-host/`):** **[AGPL-3.0-only](LICENSE)**. Anyone running a modified version over a network must provide corresponding source code under AGPL-3.0-only.

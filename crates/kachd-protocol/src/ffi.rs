@@ -46,6 +46,9 @@ pub enum FfiCommand {
         request: LoginRequest,
     },
     Logout,
+    ForgetLocalAccount {
+        account_id: Uuid,
+    },
     Bootstrap,
     // Home & Discovery
     HomeActivity,
