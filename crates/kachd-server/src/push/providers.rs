@@ -42,11 +42,15 @@ impl fmt::Debug for Providers {
 
 struct Apple {
     client: Client,
+    token: Option<AppleToken>,
+    ios: Option<String>,
+    macos: Option<String>,
+}
+
+struct AppleToken {
     team: String,
     kid: String,
     key: EcdsaKeyPair,
-    ios: Option<String>,
-    macos: Option<String>,
     cache: Cache,
 }
 
@@ -72,8 +76,12 @@ async fn invalidate(cache: &Cache, used: &Arc<Bearer>) {
     }
 }
 
-fn client() -> Result<Client> {
-    Client::builder()
+fn client(identity: Option<reqwest::Identity>) -> Result<Client> {
+    let mut builder = Client::builder();
+    if let Some(identity) = identity {
+        builder = builder.identity(identity);
+    }
+    builder
         .https_only(true)
         .http2_prior_knowledge()
         .no_proxy()
@@ -112,42 +120,71 @@ impl Providers {
         let file = get("KACHD_APNS_KEY_FILE");
         let ios = get("KACHD_APNS_IOS_TOPIC");
         let macos = get("KACHD_APNS_MACOS_TOPIC");
-        let apple = match (team, kid, file, ios, macos) {
-            (None, None, None, None, None) => None,
-            (Some(team), Some(kid), Some(file), ios, macos) if ios.is_some() || macos.is_some() => {
-                for id in [&team, &kid] {
+        let identity = get("KACHD_APNS_IDENTITY_FILE");
+        let apple = if ios.is_none() && macos.is_none() {
+            ensure!(
+                team.is_none() && kid.is_none() && file.is_none() && identity.is_none(),
+                "APNs requires at least one topic"
+            );
+            None
+        } else {
+            ensure!(
+                ios.iter().chain(&macos).all(|topic| valid_topic(topic)),
+                "invalid APNs topic"
+            );
+            let (identity, token) = match (identity, team, kid, file) {
+                (Some(path), None, None, None) => {
                     ensure!(
-                        id.len() == 10
-                            && id
-                                .bytes()
-                                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit()),
-                        "invalid APNs team or key ID"
+                        ios.is_none() || macos.is_none() || ios == macos,
+                        "a certificate can serve only one APNs topic"
                     );
+                    let pem = Zeroizing::new(
+                        fs::read(path).map_err(|_| anyhow!("cannot read APNs identity"))?,
+                    );
+                    let id = reqwest::Identity::from_pem(&pem)
+                        .map_err(|_| anyhow!("invalid APNs certificate or private key"))?;
+                    (Some(id), None)
                 }
-                ensure!(
-                    ios.iter().chain(&macos).all(|topic| valid_topic(topic)),
-                    "invalid APNs topic"
-                );
-                let pem = Zeroizing::new(
-                    fs::read_to_string(file).map_err(|_| anyhow!("cannot read APNs key file"))?,
-                );
-                let key = EcdsaKeyPair::from_pkcs8(
-                    &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
-                    &pkcs8(&pem)?,
-                    &SystemRandom::new(),
-                )
-                .map_err(|_| anyhow!("invalid APNs P-256 key"))?;
-                Some(Arc::new(Apple {
-                    client: client()?,
-                    team,
-                    kid,
-                    key,
-                    ios,
-                    macos,
-                    cache: Cache::default(),
-                }))
-            }
-            _ => anyhow::bail!("APNs requires team ID, key ID, key file and at least one topic"),
+                (None, Some(team), Some(kid), Some(path)) => {
+                    for id in [&team, &kid] {
+                        ensure!(
+                            id.len() == 10
+                                && id
+                                    .bytes()
+                                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()),
+                            "invalid APNs team or key ID"
+                        );
+                    }
+                    let pem = Zeroizing::new(
+                        fs::read_to_string(path)
+                            .map_err(|_| anyhow!("cannot read APNs key file"))?,
+                    );
+                    let key = EcdsaKeyPair::from_pkcs8(
+                        &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+                        &pkcs8(&pem)?,
+                        &SystemRandom::new(),
+                    )
+                    .map_err(|_| anyhow!("invalid APNs P-256 key"))?;
+                    (
+                        None,
+                        Some(AppleToken {
+                            team,
+                            kid,
+                            key,
+                            cache: Cache::default(),
+                        }),
+                    )
+                }
+                _ => anyhow::bail!(
+                    "APNs requires either a certificate identity or team ID, key ID and key file"
+                ),
+            };
+            Some(Arc::new(Apple {
+                client: client(identity)?,
+                token,
+                ios,
+                macos,
+            }))
         };
         let google = get("KACHD_FCM_SERVICE_ACCOUNT_FILE")
             .map(Google::load)
@@ -255,7 +292,9 @@ impl Apple {
             _ => None,
         }
     }
+}
 
+impl AppleToken {
     async fn bearer(&self) -> Result<Arc<Bearer>, Outcome> {
         let mut cache = self.cache.lock().await;
         if let Some(auth) = cache.as_ref().filter(|auth| auth.refresh > Instant::now()) {
@@ -276,7 +315,9 @@ impl Apple {
         *cache = Some(auth.clone());
         Ok(auth)
     }
+}
 
+impl Apple {
     async fn send(
         &self,
         environment: &str,
@@ -292,12 +333,18 @@ impl Apple {
         if !token.bytes().all(|byte| byte.is_ascii_hexdigit()) || token.len() % 2 != 0 {
             return Err(Outcome::Rejected);
         }
-        let auth = self.bearer().await?;
-        let response = self
+        let mut request = self
             .client
             .post(format!("{host}/3/device/{token}"))
-            .version(reqwest::Version::HTTP_2)
-            .bearer_auth(&auth.value)
+            .version(reqwest::Version::HTTP_2);
+        let bearer = if let Some(key) = &self.token {
+            let auth = key.bearer().await?;
+            request = request.bearer_auth(&auth.value);
+            Some((&key.cache, auth))
+        } else {
+            None
+        };
+        let response = request
             .header("apns-topic", topic)
             .header("apns-push-type", "alert")
             .header("apns-priority", "10")
@@ -311,6 +358,7 @@ impl Apple {
             .await
             .map_err(|_| Outcome::Retry)?;
         let status = response.status().as_u16();
+        tracing::info!(status, accepted = status == 200, "APNs provider result");
         if status == 200 {
             return Ok(());
         }
@@ -319,8 +367,10 @@ impl Apple {
         }
         let error = body(response).await?;
         let reason = error["reason"].as_str().unwrap_or_default();
-        if status == 403 && reason == "ExpiredProviderToken" {
-            invalidate(&self.cache, &auth).await;
+        if let Some((cache, auth)) =
+            bearer.filter(|_| status == 403 && reason == "ExpiredProviderToken")
+        {
+            invalidate(cache, &auth).await;
         }
         Err(apple_error(status, reason))
     }
@@ -392,7 +442,7 @@ impl Google {
         let key = RsaKeyPair::from_pkcs8(&pkcs8(&private_key)?)
             .map_err(|_| anyhow!("invalid FCM RSA key"))?;
         Ok(Self {
-            client: client()?,
+            client: client(None)?,
             project,
             email,
             key,
@@ -497,6 +547,7 @@ mod tests {
             assert!(!disabled.supports(platform));
         }
         for variable in [
+            "KACHD_APNS_IDENTITY_FILE",
             "KACHD_APNS_TEAM_ID",
             "KACHD_APNS_IOS_TOPIC",
             "KACHD_FCM_SERVICE_ACCOUNT_FILE",
@@ -577,13 +628,15 @@ mod tests {
         assert!(pkcs8(&crlf).unwrap().as_slice() == document.as_ref());
         let key = EcdsaKeyPair::from_pkcs8(algorithm, &pkcs8(&pem).unwrap(), &random).unwrap();
         let apple = Arc::new(Apple {
-            client: client().unwrap(),
-            team: "TEAM000001".into(),
-            kid: "TEST000001".into(),
-            key,
+            client: client(None).unwrap(),
+            token: Some(AppleToken {
+                team: "TEAM000001".into(),
+                kid: "TEST000001".into(),
+                key,
+                cache: Cache::default(),
+            }),
             ios: Some("com.example.test".into()),
             macos: None,
-            cache: Cache::default(),
         });
         let providers = Providers {
             apple: Some(apple.clone()),
@@ -592,6 +645,7 @@ mod tests {
         assert!(providers.supports("ios"));
         assert!(!providers.supports("macos"));
         assert!(!format!("{providers:?}").contains("TEAM000001"));
+        let apple = apple.token.as_ref().unwrap();
         let first = apple.bearer().await.unwrap();
         let (input, encoded) = first.value.rsplit_once('.').unwrap();
         let signature = URL_SAFE_NO_PAD.decode(encoded).unwrap();
@@ -602,6 +656,7 @@ mod tests {
         .verify(input.as_bytes(), &signature)
         .unwrap();
         let cloned = providers.clone().apple.unwrap();
+        let cloned = cloned.token.as_ref().unwrap();
         assert!(Arc::ptr_eq(&first, &cloned.bearer().await.unwrap()));
         invalidate(&apple.cache, &first).await;
         let second = cloned.bearer().await.unwrap();

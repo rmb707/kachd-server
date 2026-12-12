@@ -1,15 +1,20 @@
 //! Durable, at-least-once native alerts. Provider I/O never runs on the message path.
+mod budget;
 mod providers;
 mod relay;
 
-pub(crate) fn configured(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<std::sync::Arc<dyn Transport>> {
+pub(crate) fn configured(
+    get: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<std::sync::Arc<dyn Transport>> {
     let direct = Providers::from_lookup(&get)?;
     if let Some(relay) = relay::Relay::from_lookup(get)? {
         anyhow::ensure!(
-            !["ios", "macos", "android"].iter().any(|platform| direct.supports(platform)),
-            "choose either direct push credentials or a relay, not both"
+            !["ios", "macos", "android"]
+                .iter()
+                .any(|platform| direct.supports(platform) && relay.supports(platform)),
+            "a platform cannot have both direct and relay push delivery"
         );
-        return Ok(std::sync::Arc::new(relay));
+        return Ok(std::sync::Arc::new(Routes { direct, relay }));
     }
     Ok(std::sync::Arc::new(direct))
 }
@@ -35,6 +40,28 @@ pub struct Delivery {
 pub trait Transport: std::fmt::Debug + Send + Sync {
     fn supports(&self, platform: &str) -> bool;
     fn deliver<'a>(&'a self, job: &'a Delivery) -> BoxFuture<'a, Outcome>;
+}
+
+// The selected route is exclusive. Never fall back after a rejection or send
+// a token to a relay that was not granted its platform.
+#[derive(Debug)]
+struct Routes {
+    direct: Providers,
+    relay: relay::Relay,
+}
+
+impl Transport for Routes {
+    fn supports(&self, platform: &str) -> bool {
+        self.relay.supports(platform) || self.direct.supports(platform)
+    }
+
+    fn deliver<'a>(&'a self, job: &'a Delivery) -> BoxFuture<'a, Outcome> {
+        if self.relay.supports(&job.platform) {
+            self.relay.deliver(job)
+        } else {
+            self.direct.deliver(job)
+        }
+    }
 }
 
 impl Transport for Providers {
@@ -158,7 +185,10 @@ async fn dispatch(state: &AppState, lease: Lease) -> Result<(), sqlx::Error> {
     let Some(target) = lease.target(db).await? else {
         return lease.finish(db, Outcome::Rejected).await;
     };
-    if !state.config.push_supports(&target.platform, &target.environment) {
+    if !state
+        .config
+        .push_supports(&target.platform, &target.environment)
+    {
         return lease.finish(db, Outcome::Rejected).await;
     }
     if let Some(id) = target.channel_id {
@@ -173,12 +203,19 @@ async fn dispatch(state: &AppState, lease: Lease) -> Result<(), sqlx::Error> {
         environment: target.environment,
         token: target.token,
     };
-    let outcome = tokio::time::timeout(Duration::from_secs(45), state.config.push.deliver(&delivery))
-        .await
-        .unwrap_or(Outcome::Retry);
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(45),
+        state.config.push.deliver(&delivery),
+    )
+    .await
+    .unwrap_or(Outcome::Retry);
     match &outcome {
-        Outcome::Retry => tracing::warn!(platform=%delivery.platform, attempt=lease.attempts, "temporary push failure"),
-        Outcome::Rejected => tracing::warn!(platform=%delivery.platform, "push rejected; check provider settings"),
+        Outcome::Retry => {
+            tracing::warn!(platform=%delivery.platform, attempt=lease.attempts, "temporary push failure")
+        }
+        Outcome::Rejected => {
+            tracing::warn!(platform=%delivery.platform, "push rejected; check provider settings")
+        }
         _ => (),
     }
     lease.finish(db, outcome).await

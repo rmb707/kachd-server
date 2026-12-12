@@ -1,7 +1,7 @@
 //! Optional first-party HTTPS transport. The app operator keeps APNs and FCM
 //! credentials on its own delivery service. No default relay, client input or
 //! fallback to another provider; the outbox still owns all policy and retries.
-use super::{Delivery, Outcome, Transport};
+use super::{budget::Budget, Delivery, Outcome, Transport};
 use anyhow::{anyhow, ensure, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ed25519_dalek::{Signer, SigningKey};
@@ -16,6 +16,7 @@ pub(super) struct Relay {
     url: Url,
     key: SigningKey,
     platforms: Vec<String>,
+    budget: Option<Budget>,
 }
 
 impl fmt::Debug for Relay {
@@ -43,7 +44,8 @@ impl Relay {
         let origin = get("KACHD_PUSH_RELAY_ORIGIN");
         let path = get("KACHD_PUSH_RELAY_SEED_FILE");
         let platforms = get("KACHD_PUSH_RELAY_PLATFORMS");
-        if origin.is_none() && path.is_none() && platforms.is_none() {
+        let budget = Budget::from_lookup(&get)?;
+        if origin.is_none() && path.is_none() && platforms.is_none() && budget.is_none() {
             return Ok(None);
         }
         let (Some(origin), Some(path), Some(platforms)) = (origin, path, platforms) else {
@@ -67,6 +69,7 @@ impl Relay {
         let client = Client::builder()
             .https_only(true)
             .no_proxy()
+            .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(25))
@@ -76,10 +79,17 @@ impl Relay {
             url,
             key,
             platforms,
+            budget,
         }))
     }
 
     async fn send(&self, job: &Delivery) -> Outcome {
+        if let Some(budget) = &self.budget {
+            if !budget.reserve().await {
+                tracing::warn!("push relay budget unavailable or exhausted; inbox only");
+                return Outcome::Rejected;
+            }
+        }
         let body = json!({"platform":job.platform,"environment":job.environment,"token":job.token,
             "deviceId":job.device_id,"notificationId":job.notification_id})
         .to_string();
@@ -183,6 +193,43 @@ mod tests {
         fs::write(&tmp, [1; 31]).unwrap();
         assert!(build("production", "android").is_err());
         fs::remove_file(tmp).unwrap();
+    }
+    #[test]
+    fn disjoint_routes_are_allowed_but_overlaps_are_not() {
+        use ring::{rand::SystemRandom, signature};
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let key = signature::EcdsaKeyPair::generate_pkcs8(
+            &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+            &SystemRandom::new(),
+        )
+        .unwrap();
+        let pem =
+            pem_rfc7468::encode_string("PRIVATE KEY", pem_rfc7468::LineEnding::LF, key.as_ref())
+                .unwrap();
+        fs::write(dir.join("token"), pem).unwrap();
+        fs::write(dir.join("seed"), [1; 32]).unwrap();
+        let build = |platforms: &str, mixed: bool| {
+            super::super::configured(|name| match name {
+                "KACHD_APNS_TEAM_ID" => Some("TEAM000001".into()),
+                "KACHD_APNS_KEY_ID" => Some("TEST000001".into()),
+                "KACHD_APNS_KEY_FILE" => Some(dir.join("token").to_string_lossy().into_owned()),
+                "KACHD_APNS_IDENTITY_FILE" if mixed => Some("unused".into()),
+                "KACHD_APNS_IOS_TOPIC" => Some("org.example.ios".into()),
+                "KACHD_PUSH_RELAY_ORIGIN" => Some("https://alerts.example.org".into()),
+                "KACHD_PUSH_RELAY_SEED_FILE" => {
+                    Some(dir.join("seed").to_string_lossy().into_owned())
+                }
+                "KACHD_PUSH_RELAY_PLATFORMS" => Some(platforms.into()),
+                _ => None,
+            })
+        };
+        let routes = build("android", false).unwrap();
+        assert!(routes.supports("ios") && routes.supports("android"));
+        assert!(!routes.supports("macos"));
+        assert!(build("ios,android", false).is_err());
+        assert!(build("android", true).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn rejects_unrelated_success_and_error_pages() {
