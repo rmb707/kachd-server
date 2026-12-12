@@ -72,6 +72,27 @@ async fn web_key_is_not_native_push() {
     assert_eq!(counts(&t).await.1, 0);
 }
 #[tokio::test]
+async fn apple_environment_scopes_capabilities_registration_and_queued_delivery() {
+    let (t, sink, alice) = setup().await;
+    for (env, expected) in [("production", true), ("sandbox", false), ("unknown", false)] {
+        let path = format!("/api/v1/push/capabilities?apnsEnvironment={env}");
+        let flags = t.ok(Method::GET, &path, &alice.token, None).await;
+        assert_eq!(flags, json!({"ios":expected,"macos":expected,"android":true}));
+    }
+    let device = bind(&t, &alice, "ios", "01ab").await;
+    let (status, _) = t.post(DEVICES, &alice.token,
+        json!({"platform":"ios","environment":"sandbox","token":"02ab"})).await;
+    assert!(status.is_client_error());
+    // A queued registration from a previous configuration must not get sent or pruned.
+    note(&t, &alice).await;
+    sqlx::query("UPDATE push_devices SET environment='sandbox' WHERE id=$1")
+        .bind(device).execute(&t.state.db).await.unwrap();
+    assert_eq!(dispatch_batch(&t.state).await.unwrap(), 1);
+    assert!(sink.sent.lock().unwrap().is_empty());
+    assert_eq!(counts(&t).await, (1, 0));
+}
+
+#[tokio::test]
 async fn dm_and_mention_claim_once_and_resolve_for_recipient_only() {
     let (t, sink, alice) = setup().await;
     let bob = t.register("bob").await;

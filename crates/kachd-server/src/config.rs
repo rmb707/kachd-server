@@ -82,6 +82,7 @@ pub struct Config {
     pub stripe: Option<StripeConfig>,
     pub s3: Option<S3Config>,
     pub vapid_public_key: Option<String>,
+    pub apns_environment: String,
     pub push: std::sync::Arc<dyn crate::push::Transport>,
 }
 
@@ -151,6 +152,11 @@ impl Config {
             }
         };
 
+        // Restrict newly registered AND previously queued tokens to the operator's key scope.
+        let apns_environment = var("KACHD_APNS_ENVIRONMENT").unwrap_or_else(|| "production".into());
+        if !matches!(apns_environment.as_str(), "production" | "sandbox" | "both") {
+            bail!("KACHD_APNS_ENVIRONMENT must be production, sandbox or both");
+        }
         Ok(Self {
             bind,
             database_url: var("DATABASE_URL").unwrap_or_else(|| DEFAULT_DATABASE_URL.into()),
@@ -175,7 +181,8 @@ impl Config {
             stripe,
             s3,
             vapid_public_key: var("VAPID_PUBLIC_KEY"),
-            push: std::sync::Arc::new(crate::push::Providers::from_lookup(var)?),
+            apns_environment,
+            push: crate::push::configured(var)?,
         })
     }
 
@@ -196,6 +203,14 @@ impl Config {
     }
     pub fn oidc_configured(&self) -> bool {
         self.oidc.is_some()
+    }
+    pub fn push_supports(&self, platform: &str, environment: &str) -> bool {
+        self.push.supports(platform) && match platform {
+            "ios" | "macos" => matches!(environment, "sandbox" | "production")
+                && (self.apns_environment == "both" || self.apns_environment == environment),
+            "android" => environment == "production",
+            _ => false,
+        }
     }
     pub fn push_configured(&self) -> bool {
         ["ios", "macos", "android"].iter().any(|platform| self.push.supports(platform))

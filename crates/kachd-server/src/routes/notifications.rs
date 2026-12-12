@@ -96,11 +96,24 @@ async fn get_one(State(state): State<AppState>, user: AuthUser, ApiPath(id): Api
     ok(row.item())
 }
 
-async fn push_capabilities(State(state): State<AppState>, _user: AuthUser) -> Reply<Value> {
-    let sender = &state.config.push;
-    ok(
-        json!({ "ios": sender.supports("ios"), "macos": sender.supports("macos"), "android": sender.supports("android") }),
-    )
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CapabilityQuery {
+    apns_environment: Option<String>,
+}
+
+async fn push_capabilities(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    ApiQuery(query): ApiQuery<CapabilityQuery>,
+) -> Reply<Value> {
+    let config = &state.config;
+    // Older clients request the platform list without an environment.
+    let apple = |platform: &str| match query.apns_environment.as_deref() {
+        Some(env) => config.push_supports(platform, env),
+        None => config.push.supports(platform),
+    };
+    ok(json!({"ios": apple("ios"), "macos": apple("macos"), "android": config.push.supports("android")}))
 }
 
 async fn unregister_current(State(state): State<AppState>, user: AuthUser) -> Reply<Value> {
@@ -175,13 +188,15 @@ async fn register_push(
         return Err(ApiError::invalid("invalid_token", "token must be 1-4096 characters"));
     }
     if state.config.push.supports(&platform) {
+        if !state.config.push_supports(&platform, &environment) {
+            return Err(ApiError::invalid("invalid_environment", "Push is not configured for this environment"));
+        }
         let valid = match platform.as_str() {
             "ios" | "macos" => {
-                environment != "self_host" && token.len() % 2 == 0 && token.bytes().all(|b| b.is_ascii_hexdigit())
+                token.len() % 2 == 0 && token.bytes().all(|b| b.is_ascii_hexdigit())
             }
             "android" => {
-                environment == "production"
-                    && token.bytes().all(|b| b.is_ascii_graphic())
+                token.bytes().all(|b| b.is_ascii_graphic())
                     && token.strip_prefix("fid:").is_none_or(|fid| {
                         !fid.is_empty() && fid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
                     })
