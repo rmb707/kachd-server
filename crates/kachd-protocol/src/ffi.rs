@@ -183,6 +183,8 @@ pub enum FfiCommand {
     },
     MarkConversationRead {
         conversation_id: Uuid,
+        // Optional for older callers. New clients acknowledge only the visible head.
+        last_read_message_id: Option<Uuid>,
     },
     // OpenMLS Encryption Setup & Recovery
     MlsStatus,
@@ -191,6 +193,11 @@ pub enum FfiCommand {
         platform: String,
     },
     MlsSyncInbox,
+    MlsDeviceCode,
+    MlsApproveDevice {
+        conversation_id: Uuid,
+        device_code: String,
+    },
     // Vault
     ListVaultFiles,
     ShareVaultFile {

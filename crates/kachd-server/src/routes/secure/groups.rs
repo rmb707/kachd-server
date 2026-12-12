@@ -673,7 +673,7 @@ async fn members_packages(
         return Err(ApiError::invalid("not_participant", format!("User {bad} is not a participant of this conversation")));
     }
     let key = format!("conv:{}:{}", req.conversation_id, req.reservation_key.trim());
-    ok(keys::reserve_core(&state, &user, &req.user_ids, &key).await?)
+    ok(keys::reserve_core(&state, &user, &req.user_ids, &key, None).await?)
 }
 
 // ─── Encrypted blobs ──────────────────────────────────────────────────────────

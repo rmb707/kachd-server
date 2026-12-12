@@ -163,7 +163,7 @@ All configuration comes from environment variables. Empty values count as unset.
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | (unset) | Enable voice/video. Set all three or none. |
 | `KACHD_OIDC_ISSUER`, `KACHD_OIDC_CLIENT_ID`, `KACHD_OIDC_CLIENT_SECRET`, `KACHD_OIDC_SCOPES`, `KACHD_OIDC_DISPLAY_NAME` | (unset) | Enable OIDC single sign-on. |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | (unset) | Enable paid vault offers. |
-| `VAPID_PUBLIC_KEY` | (unset) | Advertise web push capability. |
+| `VAPID_PUBLIC_KEY` | (unset) | Web key only. Does not enable native delivery. |
 | `KACHD_LOG`, `KACHD_LOG_FORMAT` | `info,…`, `text` | Log filter and `json` or `text` output. |
 
 `GET /.well-known/kachd-instance` returns the effective capability map, so apps
@@ -327,7 +327,7 @@ back, restore the pre-upgrade dump and run the previous image.
 
 | Command / endpoint | Purpose |
 |---|---|
-| `kachd-server doctor` | JSON report: config, database, migrations, storage writability or S3 reachability, LiveKit, OIDC discovery, Stripe key, VAPID key. Exits 1 on any `fail`. |
+| `kachd-server doctor` | JSON report: config, database, migrations, storage writability or S3 reachability, LiveKit, OIDC discovery, Stripe key, VAPID key and local native provider configuration. Exits 1 on any `fail`. |
 | `kachd-server backup-meta` | Schema version and per-table row counts as JSON. |
 | `kachd-server migrate` | Apply migrations and exit. |
 | `./smoke-test.sh [url]` | End-to-end check: registers a throw-away account, creates and deletes a community, round-trips a message (needs `curl` and `jq`). |
@@ -366,3 +366,15 @@ shippers and `KACHD_LOG=debug` for troubleshooting.
 | Voice tokens return `503` | Set all three `LIVEKIT_*` variables. |
 | `registration_closed` for new users | Expected with `KACHD_REGISTRATION_MODE=closed`. Use `invite_only` with community invites instead. |
 | WebSocket disconnects every 60 s behind a proxy | Disable proxy read timeouts for `/api/v1/ws`. The server pings every 25 s. |
+
+
+## Optional native alerts
+
+Inbox and realtime work without push. Enable only providers for applications **you control**. An unrelated self-hosted Firebase project or APNs key cannot deliver to the official builds. Clients opt in separately per installation and login. Build instructions: the Android and Apple READMEs in the client repo. Use HTTPS for client connections.
+
+- For APNs set `KACHD_APNS_TEAM_ID`, `KACHD_APNS_KEY_ID`, `KACHD_APNS_KEY_FILE` (path to a P-256 PKCS#8 `.p8` file), and `KACHD_APNS_IOS_TOPIC` and/or `KACHD_APNS_MACOS_TOPIC` (exact signed bundle IDs). Use a key valid for the chosen topics and environments. Development device tokens use sandbox; distribution tokens use production.
+- For Android set `KACHD_FCM_SERVICE_ACCOUNT_FILE` to a service-account JSON path with FCM HTTP v1 send permission for the **same project** as the Android client. This is not the client’s `google-services.json`.
+- Use the host secret manager or a read-only mount. For Compose, add a read-only volume such as `/srv/kachd/push:/run/kachd-push:ro` to the server service in a local override. Use container paths under `/run/kachd-push/` in `.env`. Restrict reads to the server process. Never commit keys or bake them into an image. Restart the server after rotating them. Partial or unreadable configuration fails startup.
+- `doctor` reports local configuration, **not** live delivery. Allow outbound TLS/HTTP2 to Apple's production/sandbox push endpoints and/or Google OAuth and FCM. Authenticated `GET /api/v1/push/capabilities` reports `ios`, `macos`, `android`. Verify opt-in, a DM and a mention with the app backgrounded, tap navigation, quiet hours, logout and a second account on actual devices before enabling broadly.
+
+Migration 4 makes old device rows inert until re-registration. New rows bind to the session; revocation removes them. Before dispatch, the worker checks inbox and conversation read markers, message deletion, current ringing state for calls, access, blocks, preferences and local quiet hours. Reading a message on a second device suppresses a pending alert without clearing the inbox item. The durable outbox expires after 15 minutes, retries temporary failures with backoff, and can replay a delivery after a crash. Providers may hold an accepted alert for up to five more minutes; revocation cannot recall it. Only opaque notification/device identifiers and generic alert text go to providers, not message text, actor, or room. Providers still see the device token and timing. Protect the database and backups accordingly.

@@ -72,6 +72,9 @@ pub fn spawn_maintenance(state: AppState) {
 pub async fn run_maintenance(state: &AppState) -> anyhow::Result<()> {
     let db = &state.db;
     account_deletion::purge_objects(state).await?;
+    sqlx::query("DELETE FROM push_outbox WHERE expires_at <= now()").execute(db).await?;
+    sqlx::query("DELETE FROM push_devices d USING user_sessions s WHERE d.session_id=s.id AND (s.expires_at <= now() OR s.revoked_at IS NOT NULL)")
+        .execute(db).await?;
     sqlx::query("DELETE FROM oidc_states WHERE expires_at < now()").execute(db).await?;
     sqlx::query("DELETE FROM native_auth_attempts WHERE expires_at < now() - interval '1 day'").execute(db).await?;
     sqlx::query("DELETE FROM user_sessions WHERE expires_at < now() - interval '7 days' OR revoked_at < now() - interval '7 days'")

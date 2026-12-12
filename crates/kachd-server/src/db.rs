@@ -69,6 +69,7 @@ pub const TABLES: &[&str] = &[
     "dm_calls",
     "notifications",
     "push_devices",
+    "push_outbox",
     "pending_object_deletions",
 ];
 

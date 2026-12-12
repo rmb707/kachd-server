@@ -68,6 +68,25 @@ fn setting_column(kind: &str) -> Option<&'static str> {
     }
 }
 
+/// Serialize DM inbox creation with the read marker for just this recipient and
+/// conversation. The participant exists even before the very first read. The
+/// *next* statement sees a read or insert committed while we waited for the lock.
+pub(crate) async fn lock_dm_inbox(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conversation: Uuid,
+    user: Uuid,
+) -> ApiResult<bool> {
+    let participant = sqlx::query(
+        "SELECT 1 FROM dm_participants
+         WHERE conversation_id=$1 AND user_id=$2 AND left_at IS NULL FOR NO KEY UPDATE",
+    )
+    .bind(conversation)
+    .bind(user)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(participant.is_some())
+}
+
 /// Creates a notification unless the recipient is the actor, either side blocks the
 /// other, or the recipient disabled this kind. Publishes `notification_created`
 /// and `unread_updated` to the recipient's live connections.
@@ -91,21 +110,52 @@ pub async fn notify(state: &AppState, n: NewNotification) -> ApiResult<Option<No
             return Ok(None);
         }
     }
-    let row: NotificationRow = sqlx::query_as(&format!(
-        "INSERT INTO notifications (user_id, kind, title, body, actor_id, community_id, channel_id, conversation_id, message_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {NOTIFICATION_COLS}"
-    ))
-    .bind(n.user_id)
-    .bind(n.kind)
-    .bind(util::excerpt(&n.title, 200))
-    .bind(util::excerpt(&n.body, 500))
-    .bind(n.actor_id)
-    .bind(n.community_id)
-    .bind(n.channel_id)
-    .bind(n.conversation_id)
-    .bind(n.message_id)
-    .fetch_one(&state.db)
-    .await?;
+    let sql = format!(
+        "WITH inbox AS (
+            INSERT INTO notifications (user_id, kind, title, body, actor_id, community_id, channel_id, conversation_id, message_id)
+            SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
+            WHERE $2 <> 'dm' OR NOT EXISTS (
+                SELECT 1 FROM dm_reads r JOIN dm_messages m ON m.conversation_id=r.conversation_id
+                WHERE r.conversation_id=$8 AND r.user_id=$1 AND m.id=$9 AND m.seq <= r.last_read_seq
+            ) RETURNING {NOTIFICATION_COLS}
+         ), queued AS (
+            INSERT INTO push_outbox (notification_id,device_id,session_id)
+            SELECT inbox.id, d.id, d.session_id FROM inbox CROSS JOIN push_devices d
+            WHERE d.user_id=$1 AND d.session_id IS NOT NULL AND d.platform=ANY($10::text[])
+            FOR KEY SHARE OF d
+         ) SELECT * FROM inbox"
+    );
+    let insert = sqlx::query_as::<_, NotificationRow>(&sql)
+        .bind(n.user_id)
+        .bind(n.kind)
+        .bind(util::excerpt(&n.title, 200))
+        .bind(util::excerpt(&n.body, 500))
+        .bind(n.actor_id)
+        .bind(n.community_id)
+        .bind(n.channel_id)
+        .bind(n.conversation_id)
+        .bind(n.message_id)
+        .bind(
+            ["ios", "macos", "android"]
+                .into_iter()
+                .filter(|p| state.config.push.supports(p))
+                .collect::<Vec<_>>(),
+        );
+    let row = if let ("dm", Some(conversation), Some(_)) = (n.kind, n.conversation_id, n.message_id) {
+        // Realtime delivery precedes fan-out. Don't resurrect an alert if the
+        // recipient has already read this message from another connection.
+        let mut tx = state.db.begin().await?;
+        if !lock_dm_inbox(&mut tx, conversation, n.user_id).await? {
+            return Ok(None);
+        }
+        let Some(row) = insert.fetch_optional(&mut *tx).await? else {
+            return Ok(None);
+        };
+        tx.commit().await?;
+        row
+    } else {
+        insert.fetch_one(&state.db).await?
+    };
     let item = row.item();
     state.hub.publish(&[Topic::User(n.user_id)], &WsServerEvent::NotificationCreated { notification: item.clone() });
     publish_unread(state, n.user_id).await?;
