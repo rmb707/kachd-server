@@ -1,5 +1,18 @@
 //! Durable, at-least-once native alerts. Provider I/O never runs on the message path.
 mod providers;
+mod relay;
+
+pub(crate) fn configured(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<std::sync::Arc<dyn Transport>> {
+    let direct = Providers::from_lookup(&get)?;
+    if let Some(relay) = relay::Relay::from_lookup(get)? {
+        anyhow::ensure!(
+            !["ios", "macos", "android"].iter().any(|platform| direct.supports(platform)),
+            "choose either direct push credentials or a relay, not both"
+        );
+        return Ok(std::sync::Arc::new(relay));
+    }
+    Ok(std::sync::Arc::new(direct))
+}
 
 use std::time::Duration;
 
@@ -145,7 +158,7 @@ async fn dispatch(state: &AppState, lease: Lease) -> Result<(), sqlx::Error> {
     let Some(target) = lease.target(db).await? else {
         return lease.finish(db, Outcome::Rejected).await;
     };
-    if !state.config.push.supports(&target.platform) {
+    if !state.config.push_supports(&target.platform, &target.environment) {
         return lease.finish(db, Outcome::Rejected).await;
     }
     if let Some(id) = target.channel_id {
