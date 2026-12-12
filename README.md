@@ -19,6 +19,8 @@ docker compose up -d
 Add optional profiles as needed:
 - **Automatic HTTPS (Caddy):** `docker compose --profile tls up -d`
 - **S3-compatible object storage (SeaweedFS):** `docker compose --profile s3 up -d`
+- **Optional native alerts:** [Configure APNs and FCM](self-host/SELF-HOST-GUIDE.md) for your own app builds. Inbox and realtime do not require provider credentials.
+- **Moving a community:** [Preview and import selected Slack or Discord channels](tools/chat-import/README.md) into a private community. Preview is offline; private messages and attachments are not imported.
 - **Voice & video rooms (LiveKit SFU):** `docker compose --profile voice up -d`
 
 Then open any official Kachd app ([iOS, iPadOS, macOS, Android, Windows, Linux](https://github.com/rmb707/kachd)), tap **Switch**, enter your server URL, and sign in.

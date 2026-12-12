@@ -556,6 +556,10 @@ pub(crate) async fn read(state: &AppState, me: Uuid, conv: &ConversationRow, req
             .fetch_one(&state.db)
             .await?,
     };
+    let mut tx = state.db.begin().await?;
+    if !notify::lock_dm_inbox(&mut tx, conv.id, me).await? {
+        return Err(ApiError::not_found("Conversation"));
+    }
     let last: i64 = sqlx::query_scalar(
         "INSERT INTO dm_reads (conversation_id, user_id, last_read_message_id, last_read_seq) VALUES ($1, $2, $3, $4)
          ON CONFLICT (conversation_id, user_id) DO UPDATE SET
@@ -568,8 +572,20 @@ pub(crate) async fn read(state: &AppState, me: Uuid, conv: &ConversationRow, req
     .bind(me)
     .bind(msg_id)
     .bind(seq)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
+    // Preserve the inbox history, other chats, missed calls and newer messages.
+    sqlx::query(
+        "UPDATE notifications n SET read_at=now() FROM dm_messages m
+         WHERE n.user_id=$1 AND n.conversation_id=$2 AND n.kind='dm' AND n.read_at IS NULL
+           AND m.id=n.message_id AND m.conversation_id=$2 AND m.seq <= $3",
+    )
+    .bind(me)
+    .bind(conv.id)
+    .bind(last)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     notify::publish_unread(state, me).await?;
     let (_, unread_dms) = notify::unread_counts(&state.db, me).await?;
     Ok(json!({ "lastReadSeq": last, "unreadDms": unread_dms }))

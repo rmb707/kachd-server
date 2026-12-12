@@ -82,6 +82,7 @@ pub struct Config {
     pub stripe: Option<StripeConfig>,
     pub s3: Option<S3Config>,
     pub vapid_public_key: Option<String>,
+    pub push: std::sync::Arc<dyn crate::push::Transport>,
 }
 
 pub const DEFAULT_BIND: &str = "0.0.0.0:8080";
@@ -174,6 +175,7 @@ impl Config {
             stripe,
             s3,
             vapid_public_key: var("VAPID_PUBLIC_KEY"),
+            push: std::sync::Arc::new(crate::push::Providers::from_lookup(var)?),
         })
     }
 
@@ -196,7 +198,7 @@ impl Config {
         self.oidc.is_some()
     }
     pub fn push_configured(&self) -> bool {
-        self.vapid_public_key.is_some()
+        ["ios", "macos", "android"].iter().any(|platform| self.push.supports(platform))
     }
 
     pub fn capabilities(&self) -> kachd_protocol::discovery::ServerCapabilities {

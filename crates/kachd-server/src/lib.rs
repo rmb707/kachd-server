@@ -16,6 +16,7 @@ pub mod error;
 pub mod extract;
 pub mod livekit;
 pub mod perms;
+pub mod push;
 pub mod realtime;
 pub mod routes;
 pub mod state;
@@ -99,6 +100,7 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     let state = AppState::new(config, pool);
     state.storage.ensure_ready().await?;
     routes::spawn_maintenance(state.clone());
+    push::spawn(state.clone());
     let app = build_app(state.clone());
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(

@@ -3,7 +3,7 @@
 use axum::{
     body::Bytes,
     extract::State,
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 use kachd_protocol::{
@@ -27,6 +27,9 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/notifications", get(list))
         .route("/api/v1/notifications/read-all", post(read_all))
+        .route("/api/v1/notifications/{id}", get(get_one))
+        .route("/api/v1/push/capabilities", get(push_capabilities))
+        .route("/api/v1/push/devices/current", delete(unregister_current))
         .route("/api/v1/notifications/{id}/read", post(read_one))
         .route("/api/v1/push/devices", post(register_push).delete(unregister_push))
 }
@@ -42,7 +45,11 @@ pub struct ListQuery {
     pub unread: Option<bool>,
 }
 
-async fn list(State(state): State<AppState>, user: AuthUser, ApiQuery(q): ApiQuery<ListQuery>) -> Reply<Page<NotificationItem>> {
+async fn list(
+    State(state): State<AppState>,
+    user: AuthUser,
+    ApiQuery(q): ApiQuery<ListQuery>,
+) -> Reply<Page<NotificationItem>> {
     let mentions = match q.filter.as_deref().unwrap_or("all") {
         "all" => false,
         "mentions" => true,
@@ -67,8 +74,42 @@ async fn list(State(state): State<AppState>, user: AuthUser, ApiQuery(q): ApiQue
     let mut rows = rows;
     let has_more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
-    let next = if has_more { rows.last().map(|r| r.id.to_string()) } else { None };
+    let next = if has_more {
+        rows.last().map(|r| r.id.to_string())
+    } else {
+        None
+    };
     ok(Page::new(rows.into_iter().map(NotificationRow::item).collect(), next))
+}
+
+// Taps carry an opaque id. Resolve the destination through the signed-in
+// account's inbox, even when the notification is beyond the first page.
+async fn get_one(State(state): State<AppState>, user: AuthUser, ApiPath(id): ApiPath<Uuid>) -> Reply<NotificationItem> {
+    let row: NotificationRow = sqlx::query_as(&format!(
+        "SELECT {NOTIFICATION_COLS} FROM notifications WHERE id=$1 AND user_id=$2"
+    ))
+    .bind(id)
+    .bind(user.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Notification"))?;
+    ok(row.item())
+}
+
+async fn push_capabilities(State(state): State<AppState>, _user: AuthUser) -> Reply<Value> {
+    let sender = &state.config.push;
+    ok(
+        json!({ "ios": sender.supports("ios"), "macos": sender.supports("macos"), "android": sender.supports("android") }),
+    )
+}
+
+async fn unregister_current(State(state): State<AppState>, user: AuthUser) -> Reply<Value> {
+    let res = sqlx::query("DELETE FROM push_devices WHERE session_id=$1 AND user_id=$2")
+        .bind(user.session_id)
+        .bind(user.user_id)
+        .execute(&state.db)
+        .await?;
+    ok(json!({ "removed": res.rows_affected() > 0 }))
 }
 
 async fn read_one(State(state): State<AppState>, user: AuthUser, ApiPath(id): ApiPath<Uuid>) -> Reply<Value> {
@@ -102,29 +143,104 @@ pub struct PushDeviceInfo {
     pub device_label: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Registration {
+    #[serde(flatten)]
+    device: RegisterPushDeviceRequest,
+    time_zone: Option<String>,
+}
+
 async fn register_push(
     State(state): State<AppState>,
     user: AuthUser,
-    ApiJson(req): ApiJson<RegisterPushDeviceRequest>,
+    ApiJson(Registration { device: req, time_zone }): ApiJson<Registration>,
 ) -> Reply<PushDeviceInfo> {
     let platform = req.platform.trim().to_ascii_lowercase();
     if !matches!(platform.as_str(), "ios" | "macos" | "android" | "web") {
-        return Err(ApiError::invalid("invalid_platform", "platform must be ios, macos, android or web"));
+        return Err(ApiError::invalid(
+            "invalid_platform",
+            "platform must be ios, macos, android or web",
+        ));
     }
     let environment = req.environment.trim().to_ascii_lowercase();
     if !matches!(environment.as_str(), "production" | "sandbox" | "self_host") {
-        return Err(ApiError::invalid("invalid_environment", "environment must be production, sandbox or self_host"));
+        return Err(ApiError::invalid(
+            "invalid_environment",
+            "environment must be production, sandbox or self_host",
+        ));
     }
     let token = req.token.trim();
     if token.is_empty() || token.len() > 4096 {
         return Err(ApiError::invalid("invalid_token", "token must be 1-4096 characters"));
     }
+    if state.config.push.supports(&platform) {
+        let valid = match platform.as_str() {
+            "ios" | "macos" => {
+                environment != "self_host" && token.len() % 2 == 0 && token.bytes().all(|b| b.is_ascii_hexdigit())
+            }
+            "android" => {
+                environment == "production"
+                    && token.bytes().all(|b| b.is_ascii_graphic())
+                    && token.strip_prefix("fid:").is_none_or(|fid| {
+                        !fid.is_empty() && fid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    })
+            }
+            _ => true,
+        };
+        if !valid {
+            return Err(ApiError::invalid(
+                "invalid_token",
+                "Invalid device token or environment for platform",
+            ));
+        }
+    }
     let label = util::non_empty(req.device_label.clone()).map(|l| util::excerpt(&l, 100));
-    // A token belongs to exactly one account: re-registering moves it to the caller.
+    let tz = time_zone.as_deref().unwrap_or("UTC");
+    if tz != "UTC"
+        && (tz.len() > 100
+            || !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name=$1)")
+                .bind(tz)
+                .fetch_one(&state.db)
+                .await?)
+    {
+        return Err(ApiError::invalid("invalid_time_zone", "Use an IANA time zone"));
+    }
+    let mut tx = state.db.begin().await?;
+    // Serialize rotation with logout. A delayed refresh cannot resurrect a revoked session.
+    sqlx::query(
+        "SELECT 1 FROM user_sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>now() FOR UPDATE",
+    )
+    .bind(user.session_id)
+    .bind(user.user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(ApiError::unauthorized)?;
+    sqlx::query("DELETE FROM push_devices WHERE session_id=$1 AND platform=$2 AND token<>$3")
+        .bind(user.session_id)
+        .bind(&platform)
+        .bind(token)
+        .execute(&mut *tx)
+        .await?;
+    // In-flight alerts may already be with the OS. Give each new owner a
+    // different opaque binding so a late tap cannot follow a transferred token.
+    if state.config.push.supports(&platform) {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 48121))")
+            .bind(token)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM push_devices WHERE platform=$1 AND token=$2 AND session_id IS DISTINCT FROM $3")
+            .bind(&platform)
+            .bind(token)
+            .bind(user.session_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO push_devices (user_id, platform, environment, token, device_label) VALUES ($1, $2, $3, $4, $5)
+        "INSERT INTO push_devices (user_id, platform, environment, token, device_label, session_id, time_zone)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (platform, token) DO UPDATE SET user_id = EXCLUDED.user_id, environment = EXCLUDED.environment,
-             device_label = EXCLUDED.device_label, updated_at = now()
+             device_label = EXCLUDED.device_label, session_id=EXCLUDED.session_id, time_zone=EXCLUDED.time_zone, updated_at = now()
          RETURNING id",
     )
     .bind(user.user_id)
@@ -132,9 +248,22 @@ async fn register_push(
     .bind(&environment)
     .bind(token)
     .bind(&label)
-    .fetch_one(&state.db)
+    .bind(user.session_id)
+    .bind(tz)
+    .fetch_one(&mut *tx)
     .await?;
-    ok(PushDeviceInfo { id, platform, environment, device_label: label })
+    sqlx::query("DELETE FROM push_outbox WHERE device_id=$1 AND session_id<>$2")
+        .bind(id)
+        .bind(user.session_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    ok(PushDeviceInfo {
+        id,
+        platform,
+        environment,
+        device_label: label,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,7 +285,9 @@ async fn unregister_push(
     let token = match q.token {
         Some(t) => t,
         None if !body.is_empty() => {
-            serde_json::from_slice::<TokenBody>(&body).map_err(|e| ApiError::invalid("invalid_json", e.to_string()))?.token
+            serde_json::from_slice::<TokenBody>(&body)
+                .map_err(|e| ApiError::invalid("invalid_json", e.to_string()))?
+                .token
         }
         None => return Err(ApiError::invalid("invalid_token", "token is required (query or body)")),
     };

@@ -205,6 +205,13 @@ pub async fn doctor_checks(config: &Config) -> Vec<Value> {
         },
     }
 
+    // Local configuration only. Doctor never sends a test alert.
+    let enabled: Vec<_> = ["ios", "macos", "android"].into_iter().filter(|p| config.push.supports(p)).collect();
+    if enabled.is_empty() {
+        checks.push(check("native_push", "skip", "No native providers configured; inbox only"));
+    } else {
+        checks.push(check("native_push", "ok", format!("Configured (delivery untested): {}", enabled.join(", "))));
+    }
     // Web push
     match &config.vapid_public_key {
         None => checks.push(check("push", "skip", "VAPID_PUBLIC_KEY not set; web push disabled")),

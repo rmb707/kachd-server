@@ -192,6 +192,8 @@ pub struct KeyPackageRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReserveKeyPackagesRequest {
+    /// Same-account device addition only. Omission preserves group setup semantics.
+    pub target_device_id: Option<Uuid>,
     pub target_user_ids: Vec<Uuid>,
     pub reservation_key: String,
 }
