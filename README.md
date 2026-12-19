@@ -3,7 +3,7 @@
 **Open-source, self-hostable Rust server for [Kachd](https://github.com/rmb707/kachd) — Axum + PostgreSQL 16 + built-in WebSocket realtime + local/S3 storage + OpenMLS Delivery Service.**
 
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-5E6AD2.svg)](LICENSE)
-[![Official Clients: Apache-2.0](https://img.shields.io/badge/clients-kachd%20(Apache--2.0)-16181D.svg)](https://github.com/rmb707/kachd)
+[![Official Clients: ANC-1.0](https://img.shields.io/badge/clients-kachd%20(ANC--1.0)-16181D.svg)](https://github.com/rmb707/kachd)
 
 ## Quick Start (Docker Compose)
 
@@ -46,6 +46,6 @@ For a fresh database, a restart check and optional real-client integration tests
 ## Licensing & Commercial Model
 
 - **Server & self-host kit (`crates/kachd-server`, `self-host/`):** **[AGPL-3.0-only](LICENSE)**. Anyone running a modified version over a network must provide corresponding source code under AGPL-3.0-only.
-- **Shared wire protocol (`crates/kachd-protocol`):** **[Apache-2.0](LICENSE-APACHE-2.0)** (see [NOTICE](NOTICE)).
-- **Official native clients:** **[`rmb707/kachd`](https://github.com/rmb707/kachd)** (Apache-2.0).
+- **Shared wire protocol (`crates/kachd-protocol`):** **[ANC-1.0](LICENSE-ANC-1.0)** (Apache 2.0 + NO CLAUDE License) (see [NOTICE](NOTICE)).
+- **Official native clients:** **[`rmb707/kachd`](https://github.com/rmb707/kachd)** (ANC-1.0).
 - **Commercial licensing:** Organizations requiring proprietary server modifications without AGPL-3.0 source disclosure, enterprise SLAs, or white-label rights can license `kachd-server` commercially from NorfBay LLC (`sales@norfbay.com`). See [docs/LICENSING.md](docs/LICENSING.md).
